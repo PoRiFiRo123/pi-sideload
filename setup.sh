@@ -71,11 +71,52 @@ if [[ ! -f $DIR/account.json ]]; then
   "$BIN" login --dir "$DIR" </dev/tty
 fi
 
-line="17 */2 * * * python3 $DIR/auto.py >> $DIR/auto.log 2>&1"
-if ! crontab -l 2>/dev/null | grep -qF "$DIR/auto.py"; then
-  (crontab -l 2>/dev/null; echo "# pi-sideload: install new Paisa Pulse builds, re-sign every few days"; echo "$line") | crontab -
-  say "Added the cron job (every 2 hours)"
+curl -fsSL "https://raw.githubusercontent.com/$REPO/main/trigger.py" -o "$DIR/trigger.py"
+
+# Check every 10 minutes (it only does work when there's a new build or a re-sign is due). Replaces the old 2-hour line.
+line="*/10 * * * * python3 $DIR/auto.py >> $DIR/auto.log 2>&1"
+if ! crontab -l 2>/dev/null | grep -qxF "$line"; then
+  (crontab -l 2>/dev/null | grep -vF "$DIR/auto.py" | grep -v "^# pi-sideload"; echo "# pi-sideload: install new Paisa Pulse builds, re-sign every few days"; echo "$line") | crontab -
+  say "Cron job set: checks every 10 minutes"
 fi
+
+# Install Now: a key for the app, and the trigger service.
+token=$(python3 - "$DIR/config.json" <<'PY'
+import json, os, secrets, sys
+p = sys.argv[1]; cfg = json.load(open(p))
+if not cfg.get("trigger_token"):
+    cfg["trigger_token"] = secrets.token_urlsafe(24)
+    json.dump(cfg, open(p, "w"), indent=2); os.chmod(p, 0o600)
+print(cfg["trigger_token"])
+PY
+)
+port=$(python3 -c "import json; print(json.load(open('$DIR/config.json')).get('trigger_port', 8787))")
+sudo tee /etc/systemd/system/pi-sideload-trigger.service >/dev/null <<UNIT
+[Unit]
+Description=pi-sideload Install Now trigger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$USER
+Environment=PI_SIDELOAD_DIR=$DIR
+ExecStart=/usr/bin/python3 $DIR/trigger.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now pi-sideload-trigger >/dev/null 2>&1 || true
+sudo systemctl restart pi-sideload-trigger
+host="$(hostname).local:$port"
+link="paisapulse://pi?host=$host&token=$token"
+say "Install Now: open this link on the iPhone (or scan the QR code with its camera) to connect Paisa Pulse to this Pi"
+echo "  $link"
+command -v qrencode >/dev/null || sudo apt-get install -y qrencode >/dev/null 2>&1 || true
+command -v qrencode >/dev/null && qrencode -t ansiutf8 "$link"
+echo "  (Keep it private: anyone with it on your Wi-Fi can start an install.)"
 
 if [[ ! -f $DIR/pairing.plist || ! -f $DIR/rppairing.plist ]]; then
   say "Last step: the pairing file"

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Keep an app on the iPhone fresh: install each new GitHub release, and re-sign before the 7-day free certificate runs out.
 
-Run from cron every 2 hours (setup.sh adds the line). It does nothing unless:
+Run from cron every 10 minutes (setup.sh adds the line), and by trigger.py when you tap Install Now in the app.
+It does nothing unless:
   - the repo has a newer release than the one installed, or
   - the last install is older than REFRESH_DAYS.
-When the iPhone isn't on the Wi-Fi it just tries again next time, and only messages you about it once a day
+When the iPhone isn't on the Wi-Fi (or is locked) it just tries again next time, and only messages you about it once a day
 (or when the app is about to expire).
 
 Config: ~/.pi-sideload/config.json   State: ~/.pi-sideload/state.json   Log: ~/.pi-sideload/auto.log
@@ -39,7 +40,22 @@ DAY = 86400
 
 
 def log(msg):
+    # Quiet checks every 10 minutes would fill the log: they're skipped unless something happens.
+    if msg.startswith("nothing to do") and "--now" not in sys.argv and "--verbose" not in sys.argv:
+        return
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def trim_log(path, keep=3000):
+    """Keep the last `keep` lines of auto.log."""
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+        if len(lines) > keep * 1.2:
+            with open(path, "w") as f:
+                f.writelines(lines[-keep:])
+    except OSError:
+        pass
 
 
 def load(path, default):
@@ -132,7 +148,8 @@ def run(cfg, state, force=False):
 
     def failed(msg):
         state["last_error"] = msg
-        quiet = now - state.get("last_failure_message", 0) < DAY
+        # A tap on Install Now always gets an answer; scheduled runs message at most once a day.
+        quiet = now - state.get("last_failure_message", 0) < DAY and "--from-app" not in sys.argv
         urgent = expires_in is not None and expires_in < DAY
         if not quiet or urgent:
             hint = f" It expires in {max(0, int(expires_in / 3600))} h." if expires_in is not None else ""
@@ -168,6 +185,7 @@ def main():
         except OSError:
             log("another run is in progress")
             return
+        trim_log(os.path.join(DIR, "auto.log"))
         cfg = load(CONFIG, DEFAULTS)
         state = load(STATE, {})
         try:
