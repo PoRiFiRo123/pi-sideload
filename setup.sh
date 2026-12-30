@@ -7,6 +7,9 @@
 #
 #   On the always-on Pi (e.g. Frame):
 #     curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/pi-sideload/main/setup.sh -o setup.sh && bash setup.sh
+#
+#   Later, on that Pi, when Apple changes its sign-in (newest version, then sign in once more):
+#     curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/pi-sideload/main/setup.sh | bash -s update
 set -euo pipefail
 
 REPO="PoRiFiRo123/pi-sideload"
@@ -35,6 +38,15 @@ if [[ $mode == pair ]]; then
   "$BIN" pair --dir "$DIR"
   say "Now copy the pairing file to the always-on Pi, for example:"
   echo "  ssh admin@frame.local 'mkdir -p ~/.pi-sideload' && scp $DIR/pairing.plist $DIR/rppairing.plist admin@frame.local:~/.pi-sideload/"
+  exit 0
+fi
+
+if [[ $mode == update ]]; then
+  [[ -f $DIR/config.json ]] || { echo "pi-sideload isn't set up in $DIR on this computer."; exit 1; }
+  get_binary
+  say "Sign in to Apple once more (press Enter twice to keep the saved Apple ID and password, then type the code)"
+  "$BIN" login --dir "$DIR" </dev/tty
+  say "Done. Your apps and settings are as they were. Install from the Frame website, or it happens by itself."
   exit 0
 fi
 

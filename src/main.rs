@@ -163,7 +163,7 @@ fn prompt_hidden(q: &str) -> String {
 
 async fn sign_in(dir: &Path, acc: &Account) -> Res<AppleAccount> {
     let interactive = std::io::stdin().is_terminal();
-    let anisette = RemoteV3AnisetteProvider::default()
+    let anisette = RemoteV3AnisetteProvider::default_provider()
         .map_err(fail("anisette"))?
         .set_storage(Box::new(FsStorage::new(dir.join("storage"))))
         .set_serial_number("2".to_string());
@@ -212,8 +212,17 @@ async fn sign_in(dir: &Path, acc: &Account) -> Res<AppleAccount> {
 }
 
 async fn login(a: &Args) -> Res<()> {
-    let apple_id = std::env::var("PI_SIDELOAD_APPLE_ID").unwrap_or_else(|_| prompt("Apple ID (email): "));
-    let password = std::env::var("PI_SIDELOAD_PASSWORD").unwrap_or_else(|_| prompt_hidden("Password: "));
+    // Signing in again (Apple wants a new code): Enter keeps what was saved the last time.
+    let saved = read_account(&a.dir).ok();
+    let apple_id = std::env::var("PI_SIDELOAD_APPLE_ID").unwrap_or_else(|_| match &saved {
+        Some(s) => Some(prompt(&format!("Apple ID (Enter = {}): ", s.apple_id))).filter(|v| !v.is_empty()).unwrap_or_else(|| s.apple_id.clone()),
+        None => prompt("Apple ID (email): "),
+    });
+    let kept = saved.filter(|s| s.apple_id == apple_id).map(|s| s.password);
+    let password = std::env::var("PI_SIDELOAD_PASSWORD").unwrap_or_else(|_| match kept {
+        Some(old) => Some(prompt_hidden("Password (Enter = the saved one): ")).filter(|v| !v.is_empty()).unwrap_or(old),
+        None => prompt_hidden("Password: "),
+    });
     let acc = Account { apple_id, password };
     let mut account = sign_in(&a.dir, &acc).await?;
     DeveloperSession::from_account(&mut account)
@@ -388,7 +397,7 @@ async fn install(a: &Args) -> Res<()> {
         let mut mux = UsbmuxdConnection::default().await.map_err(fail("usbmuxd"))?;
         let dev = mux.get_devices().await.map_err(fail("list devices"))?.into_iter().next().ok_or("no iPhone on USB")?;
         let p = dev.to_provider(UsbmuxdAddr::from_env_var().map_err(fail("usbmuxd address"))?, LABEL);
-        sideloader.install_app(&p, ipa, false, progress, None).await.map_err(|e| format!("install failed: {e}"))?;
+        sideloader.install_app(&p, ipa, progress, None).await.map_err(|e| format!("install failed: {e}"))?;
     } else {
         // Over Wi-Fi: sign once, then copy + install, retrying a dropped connection (the phone's Wi-Fi naps).
         let p = wifi_provider(a)?;
@@ -401,7 +410,7 @@ async fn install(a: &Args) -> Res<()> {
             .await
             .map_err(|e| format!("register device: {e}"))?;
         let (signed, _) = sideloader
-            .sign_app(ipa, Some(team), false, progress, None, Some(&info.udid))
+            .sign_app(ipa, Some(team), progress, None, Some(&info.udid))
             .await
             .map_err(|e| format!("signing failed: {e}"))?;
         let mut last = String::new();

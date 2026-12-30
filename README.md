@@ -67,4 +67,7 @@ it like the main app. A free Apple ID allows 3 sideloaded apps on the phone. `pr
 - A free Apple ID allows 2 signing certificates. If both are taken (say by iloader and another computer), run
   `~/.pi-sideload/bin/pi-sideload install <ipa> --host <ip>` once in a terminal to choose which to revoke.
   Revoking a certificate stops the apps signed with it.
+- **"Auth error -20970: Your account information was entered incorrectly"** with the right password: Apple changed its sign-in in
+  December 2026 and versions before 31 Dec 2026 don't know it. On the Pi:
+  `curl -fsSL https://raw.githubusercontent.com/PoRiFiRo123/pi-sideload/main/setup.sh | bash -s update`
 - If Apple asks for 2FA again, the cron run stops and tells you; run `pi-sideload login` once.
