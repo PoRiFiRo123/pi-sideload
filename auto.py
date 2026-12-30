@@ -9,6 +9,11 @@ When the iPhone isn't on the Wi-Fi (or is locked) it just tries again next time,
 (or when the app is about to expire).
 
 Config: ~/.pi-sideload/config.json   State: ~/.pi-sideload/state.json   Log: ~/.pi-sideload/auto.log
+
+More apps: ~/.pi-sideload/apps.json, {"motoplay": {"app_name": "MotoPlay", "repo": "owner/repo", "asset": "MotoPlay.ipa",
+"prerelease": true}}. Each has its own state-<id>.json and takes everything else from config.json. The first install is
+asked for (`auto.py --now --app motoplay`, which the Frame website does); after that the cron run keeps it fresh like the
+main app. Take it out of apps.json to stop.
 """
 import fcntl
 import json
@@ -20,9 +25,13 @@ import time
 import urllib.parse
 import urllib.request
 
+VERSION = 2  # 2: more apps (apps.json, --app). The Frame server updates this file when it needs a newer one.
+
 DIR = os.path.expanduser(os.environ.get("PI_SIDELOAD_DIR", "~/.pi-sideload"))
 CONFIG = os.path.join(DIR, "config.json")
 STATE = os.path.join(DIR, "state.json")
+APPS = os.path.join(DIR, "apps.json")
+RUNNING = os.path.join(DIR, "running.json")   # which app a run is busy with
 BIN = os.path.join(DIR, "bin", "pi-sideload")
 
 DEFAULTS = {
@@ -94,10 +103,17 @@ def notify(cfg, text):
 
 
 def latest_release(cfg):
-    req = urllib.request.Request(f"https://api.github.com/repos/{cfg['repo']}/releases/latest",
+    # "prerelease": test versions count too, so look through the list for the highest build with the file.
+    path = "releases?per_page=30" if cfg.get("prerelease") else "releases/latest"
+    req = urllib.request.Request(f"https://api.github.com/repos/{cfg['repo']}/{path}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "pi-sideload"})
     with urllib.request.urlopen(req, timeout=30) as r:
         rel = json.load(r)
+    if isinstance(rel, list):
+        usable = [x for x in rel if not x.get("draft") and any(a["name"] == cfg["asset"] for a in x.get("assets", []))]
+        if not usable:
+            raise RuntimeError(f"no release has {cfg['asset']}")
+        rel = max(usable, key=lambda x: int((re.search(r"(\d+)", x.get("tag_name", "")) or [0, 0])[1]))
     asset = next((a for a in rel.get("assets", []) if a["name"] == cfg["asset"]), None)
     if not asset:
         raise RuntimeError(f"release {rel.get('tag_name')} has no {cfg['asset']}")
@@ -134,7 +150,7 @@ def find_iphone(cfg):
     return host, port
 
 
-def run(cfg, state, force=False):
+def run(cfg, state, force=False, keeps_trying=True):
     now = time.time()
     rel = latest_release(cfg)
     last_install = state.get("last_install", 0)
@@ -153,7 +169,7 @@ def run(cfg, state, force=False):
         urgent = expires_in is not None and expires_in < DAY
         if not quiet or urgent:
             hint = f" It expires in {max(0, int(expires_in / 3600))} h." if expires_in is not None else ""
-            notify(cfg, f"⚠️ {cfg['app_name']}: couldn't install {rel['tag']} ({msg}).{hint} Will keep trying.")
+            notify(cfg, f"⚠️ {cfg['app_name']}: couldn't install {rel['tag']} ({msg}).{hint}{' Will keep trying.' if keeps_trying else ''}")
             state["last_failure_message"] = now
         log(f"failed: {msg}")
 
@@ -177,23 +193,62 @@ def run(cfg, state, force=False):
     notify(cfg, f"✅ {cfg['app_name']} {what}. Good until {time.strftime('%a %d %b', time.localtime(now + 7 * DAY))}.")
 
 
+def extra_apps(cfg):
+    """{id: config} for apps.json. An app's own keys win over the shared ones."""
+    apps = load(APPS, {})
+    return {i: {**cfg, "prerelease": False, **a} for i, a in apps.items()
+            if re.fullmatch(r"[a-z0-9-]{1,40}", i) and isinstance(a, dict) and a.get("repo") and a.get("asset") and a.get("app_name")}
+
+
+def one(cfg, app, path, force):
+    """Run one app and save its state, whatever happens: a problem with one app mustn't stop the next."""
+    state = load(path, {})
+    save(RUNNING, {"app": app})
+    try:
+        run(cfg, state, force=force, keeps_trying=not app or bool(state.get("last_install")))
+    except Exception as e:  # noqa: BLE001 - log and try again next time
+        log(f"error: {cfg['app_name']}: {e}")
+        state["last_error"] = str(e)
+    finally:
+        try:
+            os.remove(RUNNING)
+        except OSError:
+            pass
+    save(path, state)
+
+
 def main():
     os.makedirs(DIR, exist_ok=True)
+    force = "--now" in sys.argv
+    only = sys.argv[sys.argv.index("--app") + 1] if "--app" in sys.argv[:-1] else None
     with open(os.path.join(DIR, ".lock"), "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            log("another run is in progress")
-            return
+        # Someone tapped Install for one app: wait for a run that's busy with another (at most 15 minutes).
+        give_up = time.time() + (900 if only and force else 0)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= give_up:
+                    log("another run is in progress")
+                    return
+                time.sleep(2)
         trim_log(os.path.join(DIR, "auto.log"))
         cfg = load(CONFIG, DEFAULTS)
-        state = load(STATE, {})
-        try:
-            run(cfg, state, force="--now" in sys.argv)
-        except Exception as e:  # noqa: BLE001 - log and try again next time
-            log(f"error: {e}")
-            state["last_error"] = str(e)
-        save(STATE, state)
+        apps = extra_apps(cfg)
+        if only:
+            if only not in apps:
+                log(f"error: {only} isn't in apps.json")
+                return
+            return one(apps[only], only, os.path.join(DIR, f"state-{only}.json"), force)
+        one(cfg, "", STATE, force)
+        if force:
+            return
+        for app, c in apps.items():
+            path = os.path.join(DIR, f"state-{app}.json")
+            # Never installed: only a tap starts it (the phone may have no free app slot).
+            if load(path, {}).get("last_install"):
+                one(c, app, path, False)
 
 
 if __name__ == "__main__":

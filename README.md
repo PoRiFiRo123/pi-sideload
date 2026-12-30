@@ -37,6 +37,7 @@ It takes no app slot on the phone: the signing happens on the Pi. Built on [isid
 | `storage/` | the Pi's Apple "device" identity (so 2FA isn't asked again) and the signing certificate |
 | `pairing.plist`, `rppairing.plist` | let the Pi talk to the iPhone over Wi-Fi (lockdown, and the iOS 17+ remote-pairing tunnel that app installs need). Re-make them after resetting or restoring the phone |
 | `state.json`, `auto.log` | what's installed, and what happened |
+| `apps.json`, `state-<id>.json` | more apps beside the main one, and what's installed of each (below) |
 | `trigger.py` | the Install Now service (systemd `pi-sideload-trigger`, port 8787, home network). Needs `trigger_token` from `config.json` as `Authorization: Bearer …`: `GET /status`, `POST /install` |
 
 ## Commands
@@ -47,6 +48,17 @@ pi-sideload pair
 pi-sideload check --host <iphone-ip>
 pi-sideload install app.ipa --host <iphone-ip> [--usb] [--extensions register|reuse]
 ```
+
+## More than one app
+
+`config.json` names the main app. More go in `apps.json`; Frame's website (Settings › Updates) adds and removes them for you:
+
+```json
+{"motoplay": {"app_name": "MotoPlay", "repo": "PoRiFiRo123/RTXButtons", "asset": "MotoPlay.ipa", "prerelease": true}}
+```
+
+`python3 ~/.pi-sideload/auto.py --now --app motoplay` installs it the first time; from then on the cron job updates and re-signs
+it like the main app. A free Apple ID allows 3 sideloaded apps on the phone. `prerelease` counts test versions too.
 
 ## Notes
 
